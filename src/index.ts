@@ -54,6 +54,7 @@ export default {
 		}
 
 		//GET
+		//Implemented KV cache
 		if (request.method === 'GET') {
 			const shortCode = url.pathname.replace('/', '');
 
@@ -61,11 +62,22 @@ export default {
 				return new Response('Edge Router Active.', { status: 200 });
 			}
 
-			const stmt = env.DB.prepare('SELECT long_url FROM urls WHERE short_code = ?').bind(shortCode);
-			const record = await stmt.first<UrlRecord>();
+			// CACHE HIT
+			let targetUrl = await env.LINKS_CACHE.get(shortCode);
 
-			if (!record) {
-				return new Response('URL Not Found', { status: 404 });
+			// MISS
+			if (!targetUrl) {
+				const stmt = env.DB.prepare('SELECT long_url FROM urls WHERE short_code = ?').bind(shortCode);
+				const record = await stmt.first<UrlRecord>();
+
+				if (!record) {
+					return new Response('URL Not Found', { status: 404 });
+				}
+				
+				targetUrl = record.long_url;
+
+				// Async write
+				ctx.waitUntil(env.LINKS_CACHE.put(shortCode, targetUrl, { expirationTtl: 86400 })); //TTL
 			}
 
 			const country = request.headers.get('cf-ipcountry') || 'Local';
@@ -78,9 +90,8 @@ export default {
 			
 			ctx.waitUntil(analyticsStmt.run());
 
-			return Response.redirect(record.long_url, 302);
+			return Response.redirect(targetUrl, 302);
 		}
-
 		// Unsupported methods
 		return new Response('Method Not Allowed', { status: 405 });
 	},

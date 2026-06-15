@@ -8,5 +8,11 @@
       "database_name": "router-db",
       "database_id": "b8c55be2-2d2c-4c06-afe8-0e011bc3a578"
     }
+  ],
+  "kv_namespaces": [
+    {
+      "binding": "LINKS_CACHE",
+      "id": "95984ebbfb55449790b9f74608dcf794"
+    }
   ]
 }
