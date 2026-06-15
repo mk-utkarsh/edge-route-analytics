@@ -1,0 +1,14 @@
+CREATE TABLE IF NOT EXISTS urls (
+    short_code TEXT PRIMARY KEY,
+    long_url TEXT NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS analytics (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    short_code TEXT NOT NULL,
+    country TEXT,
+    city TEXT,
+    device_type TEXT,
+    clicked_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);

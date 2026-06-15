@@ -1,18 +1,35 @@
-/**
- * Welcome to Cloudflare Workers! This is your first worker.
- *
- * - Run `npm run dev` in your terminal to start a development server
- * - Open a browser tab at http://localhost:8787/ to see your worker in action
- * - Run `npm run deploy` to publish your worker
- *
- * Bind resources to your worker in `wrangler.jsonc`. After adding bindings, a type definition for the
- * `Env` object can be regenerated with `npm run cf-typegen`.
- *
- * Learn more at https://developers.cloudflare.com/workers/
- */
+import { Env, UrlRecord } from './types';
 
 export default {
-	async fetch(request, env, ctx): Promise<Response> {
-		return new Response("Hello World!");
+	async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+		const url = new URL(request.url);
+		const shortCode = url.pathname.replace('/', '');
+
+		// base route handling
+		if (!shortCode || shortCode === 'favicon.ico') {
+			return new Response('Edge Router Active.', { status: 200 });
+		}
+
+		// db lookup
+		const stmt = env.DB.prepare('SELECT long_url FROM urls WHERE short_code = ?').bind(shortCode);
+		const record = await stmt.first<UrlRecord>();
+
+		if (!record) {
+			return new Response('URL Not Found', { status: 404 });
+		}
+
+		// Extract Analytics Data (got from CF)
+		const country = request.headers.get('cf-ipcountry') || 'Local';
+		const city = request.headers.get('cf-ipcity') || 'Local';
+		const userAgent = request.headers.get('user-agent') || 'Unknown';
+
+		const analyticsStmt = env.DB.prepare(
+			'INSERT INTO analytics (short_code, country, city, device_type) VALUES (?, ?, ?, ?)'
+		).bind(shortCode, country, city, userAgent);
+		
+		ctx.waitUntil(analyticsStmt.run());
+
+		// redirect
+		return Response.redirect(record.long_url, 302);
 	},
-} satisfies ExportedHandler<Env>;
+};
