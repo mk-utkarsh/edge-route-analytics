@@ -104,13 +104,16 @@ Once deployed, you can programmatically generate links by interacting with your 
 
 ```
 
-### Telemetry & Analytics Contract
+### Analytics Tracking Telemetry
 
-When a link is routed, the following data is extracted from the user's network request and asynchronously saved to the D1 `analytics` table:
+When a user requests a redirection, the router extracts network edge headers seamlessly. The following data contract dictates what is stored asynchronously:
 
-* **`country`**: Resolved via `cf-ipcountry` (e.g., US, IN, GB).
-* **`city`**: Resolved via `cf-ipcity` at the edge node.
-* **`device_type`**: The raw browser client `user-agent` string.
+| Parameter | Source Header | Example Value | Description |
+| --- | --- | --- | --- |
+| `country` | `cf-ipcountry` | `IN` | ISO-3166-1 Alpha-2 country code |
+| `city` | `cf-ipcity` | `Lucknow` | City name resolved at edge node |
+| `device_type` | `user-agent` | `Mozilla/5.0...` | Complete client device string |
+
 
 ### HTTP Error States
 
