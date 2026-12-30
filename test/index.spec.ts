@@ -1,29 +1,79 @@
-import {
-	env,
-	createExecutionContext,
-	waitOnExecutionContext,
-	SELF,
-} from "cloudflare:test";
-import { describe, it, expect } from "vitest";
+import { env, createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
+import { beforeEach, describe, expect, it } from "vitest";
 import worker from "../src/index";
 
-// For now, you'll need to do something like this to get a correctly-typed
-// `Request` to pass to `worker.fetch()`.
-const IncomingRequest = Request<unknown, IncomingRequestCfProperties>;
+const BASE = "https://router.test";
+const AUTH = { Authorization: "Bearer test-secret" };
 
-describe("Hello World worker", () => {
-	it("responds with Hello World! (unit style)", async () => {
-		const request = new IncomingRequest("http://example.com");
-		// Create an empty context to pass to `worker.fetch()`.
-		const ctx = createExecutionContext();
-		const response = await worker.fetch(request, env, ctx);
-		// Wait for all `Promise`s passed to `ctx.waitUntil()` to settle before running test assertions
-		await waitOnExecutionContext(ctx);
-		expect(await response.text()).toMatchInlineSnapshot(`"Hello World!"`);
+// Same tables as db/schema.sql, created fresh for every test (storage is isolated per test).
+beforeEach(async () => {
+	await env.DB.batch([
+		env.DB.prepare(
+			"CREATE TABLE IF NOT EXISTS urls (short_code TEXT PRIMARY KEY, long_url TEXT NOT NULL, created_at DATETIME DEFAULT CURRENT_TIMESTAMP)",
+		),
+		env.DB.prepare(
+			"CREATE TABLE IF NOT EXISTS analytics (id INTEGER PRIMARY KEY AUTOINCREMENT, short_code TEXT NOT NULL, country TEXT, city TEXT, device_type TEXT, clicked_at DATETIME DEFAULT CURRENT_TIMESTAMP)",
+		),
+	]);
+});
+
+// Calls the worker directly and waits for its ctx.waitUntil() work (cache fill, analytics).
+async function call(path: string, init?: RequestInit): Promise<Response> {
+	const ctx = createExecutionContext();
+	const res = await worker.fetch(new Request(BASE + path, init), env, ctx);
+	await waitOnExecutionContext(ctx);
+	return res;
+}
+
+function createLink(body: unknown, headers: Record<string, string> = AUTH) {
+	return call("/api/v1/links", {
+		method: "POST",
+		headers: { "Content-Type": "application/json", ...headers },
+		body: JSON.stringify(body),
+	});
+}
+
+describe("health check", () => {
+	it("GET / answers without touching the database", async () => {
+		const res = await call("/");
+		expect(res.status).toBe(200);
+		expect(await res.text()).toBe("Edge Router Active.");
+	});
+});
+
+describe("POST /api/v1/links", () => {
+	it("rejects a missing or wrong bearer token with 401", async () => {
+		expect((await createLink({ long_url: "https://example.com" }, {})).status).toBe(401);
+		expect(
+			(await createLink({ long_url: "https://example.com" }, { Authorization: "Bearer nope" })).status,
+		).toBe(401);
 	});
 
-	it("responds with Hello World! (integration style)", async () => {
-		const response = await SELF.fetch("https://example.com");
-		expect(await response.text()).toMatchInlineSnapshot(`"Hello World!"`);
+	it("rejects a body without long_url with 400", async () => {
+		expect((await createLink({})).status).toBe(400);
+	});
+
+	it("creates a link with a custom code (201)", async () => {
+		const res = await createLink({ long_url: "https://example.com/docs", custom_code: "docs" });
+		expect(res.status).toBe(201);
+		const body = await res.json<{ short_url: string; long_url: string }>();
+		expect(body.short_url).toBe(`${BASE}/docs`);
+		expect(body.long_url).toBe("https://example.com/docs");
+	});
+
+	it("creates a link with a generated code when none is given", async () => {
+		const res = await createLink({ long_url: "https://example.com/auto" });
+		expect(res.status).toBe(201);
+		const { short_url } = await res.json<{ short_url: string }>();
+		const code = new URL(short_url).pathname.slice(1);
+		expect(code.length).toBeGreaterThan(0);
+		const row = await env.DB.prepare("SELECT long_url FROM urls WHERE short_code = ?").bind(code).first();
+		expect(row).toEqual({ long_url: "https://example.com/auto" });
+	});
+
+	it("returns 409 when the custom code is already taken", async () => {
+		await createLink({ long_url: "https://example.com/a", custom_code: "taken" });
+		const res = await createLink({ long_url: "https://example.com/b", custom_code: "taken" });
+		expect(res.status).toBe(409);
 	});
 });
