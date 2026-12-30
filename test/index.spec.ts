@@ -77,3 +77,37 @@ describe("POST /api/v1/links", () => {
 		expect(res.status).toBe(409);
 	});
 });
+
+describe("GET /:code", () => {
+	it("returns 404 for an unknown code", async () => {
+		expect((await call("/does-not-exist")).status).toBe(404);
+	});
+
+	it("redirects (302), warms the cache and records a click on a cache miss", async () => {
+		await createLink({ long_url: "https://example.com/target", custom_code: "go" });
+
+		const res = await call("/go", { redirect: "manual" });
+		expect(res.status).toBe(302);
+		expect(res.headers.get("Location")).toBe("https://example.com/target");
+
+		expect(await env.LINKS_CACHE.get("go")).toBe("https://example.com/target");
+		const clicks = await env.DB.prepare("SELECT country, city FROM analytics WHERE short_code = ?")
+			.bind("go")
+			.all();
+		expect(clicks.results).toEqual([{ country: "Local", city: "Local" }]);
+	});
+
+	it("serves from the KV cache without reading the database", async () => {
+		// Only in KV, not in D1: a redirect proves the cache is read first.
+		await env.LINKS_CACHE.put("cached", "https://example.com/from-cache");
+		const res = await call("/cached", { redirect: "manual" });
+		expect(res.status).toBe(302);
+		expect(res.headers.get("Location")).toBe("https://example.com/from-cache");
+	});
+});
+
+describe("other methods", () => {
+	it("answers 405 to unsupported methods", async () => {
+		expect((await call("/anything", { method: "PUT" })).status).toBe(405);
+	});
+});
