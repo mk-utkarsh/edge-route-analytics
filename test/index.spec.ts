@@ -71,6 +71,17 @@ describe("POST /api/v1/links", () => {
 		expect(row).toEqual({ long_url: "https://example.com/auto" });
 	});
 
+	it("generates 7-character alphanumeric codes", async () => {
+		const codes = new Set<string>();
+		for (let i = 0; i < 20; i++) {
+			const res = await createLink({ long_url: `https://example.com/${i}` });
+			const code = new URL((await res.json<{ short_url: string }>()).short_url).pathname.slice(1);
+			expect(code).toMatch(/^[A-Za-z0-9]{7}$/);
+			codes.add(code);
+		}
+		expect(codes.size).toBe(20);
+	});
+
 	it("returns 409 when the custom code is already taken", async () => {
 		await createLink({ long_url: "https://example.com/a", custom_code: "taken" });
 		const res = await createLink({ long_url: "https://example.com/b", custom_code: "taken" });

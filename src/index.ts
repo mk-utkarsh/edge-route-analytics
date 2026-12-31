@@ -1,7 +1,34 @@
 import { Env, UrlRecord } from './types';
 
-// Helper to generate code
-const generateShortCode = () => Math.random().toString(36).substring(2, 8);
+const CODE_ALPHABET = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+const CODE_LENGTH = 7; // 62^7 ≈ 3.5 trillion possible codes
+const MAX_CODE_ATTEMPTS = 5;
+
+// Random short code from a cryptographically secure source (Math.random is guessable).
+// Rejection sampling: bytes >= 248 are skipped so every character is equally likely.
+const generateShortCode = (): string => {
+	let code = '';
+	while (code.length < CODE_LENGTH) {
+		for (const byte of crypto.getRandomValues(new Uint8Array(CODE_LENGTH * 2))) {
+			if (byte < 248 && code.length < CODE_LENGTH) code += CODE_ALPHABET[byte % 62];
+		}
+	}
+	return code;
+};
+
+// Insert with a generated code; on the (rare) clash with an existing code, try a new one.
+const insertWithGeneratedCode = async (env: Env, longUrl: string): Promise<string> => {
+	for (let attempt = 0; attempt < MAX_CODE_ATTEMPTS; attempt++) {
+		const shortCode = generateShortCode();
+		try {
+			await env.DB.prepare('INSERT INTO urls (short_code, long_url) VALUES (?, ?)').bind(shortCode, longUrl).run();
+			return shortCode;
+		} catch (error) {
+			if (!(error instanceof Error && error.message.includes('UNIQUE constraint failed'))) throw error;
+		}
+	}
+	throw new Error('Could not allocate a short code');
+};
 
 export default {
 	async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
@@ -25,9 +52,12 @@ export default {
 					});
 				}
 
-				const shortCode = body.custom_code || generateShortCode();
-				const stmt = env.DB.prepare('INSERT INTO urls (short_code, long_url) VALUES (?, ?)').bind(shortCode, body.long_url);
-				await stmt.run();
+				let shortCode = body.custom_code;
+				if (shortCode) {
+					await env.DB.prepare('INSERT INTO urls (short_code, long_url) VALUES (?, ?)').bind(shortCode, body.long_url).run();
+				} else {
+					shortCode = await insertWithGeneratedCode(env, body.long_url);
+				}
 
 				return new Response(JSON.stringify({
 					success: true,
