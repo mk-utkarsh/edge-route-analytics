@@ -3,6 +3,7 @@ import { Env, UrlRecord } from './types';
 const CODE_ALPHABET = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
 const CODE_LENGTH = 7; // 62^7 ≈ 3.5 trillion possible codes
 const MAX_CODE_ATTEMPTS = 5;
+const CUSTOM_CODE_PATTERN = /^[A-Za-z0-9_-]{3,64}$/;
 
 // Random short code from a cryptographically secure source (Math.random is guessable).
 // Rejection sampling: bytes >= 248 are skipped so every character is equally likely.
@@ -16,19 +17,21 @@ const generateShortCode = (): string => {
 	return code;
 };
 
-// Insert with a generated code; on the (rare) clash with an existing code, try a new one.
-const insertWithGeneratedCode = async (env: Env, longUrl: string): Promise<string> => {
-	for (let attempt = 0; attempt < MAX_CODE_ATTEMPTS; attempt++) {
-		const shortCode = generateShortCode();
-		try {
-			await env.DB.prepare('INSERT INTO urls (short_code, long_url) VALUES (?, ?)').bind(shortCode, longUrl).run();
-			return shortCode;
-		} catch (error) {
-			if (!(error instanceof Error && error.message.includes('UNIQUE constraint failed'))) throw error;
-		}
+// Only absolute http(s) URLs may be shortened (no javascript:, data:, etc.).
+const isHttpUrl = (value: string): boolean => {
+	try {
+		const { protocol } = new URL(value);
+		return protocol === 'http:' || protocol === 'https:';
+	} catch {
+		return false;
 	}
-	throw new Error('Could not allocate a short code');
 };
+
+const isUniqueViolation = (error: unknown): boolean =>
+	error instanceof Error && error.message.includes('UNIQUE constraint failed');
+
+const json = (body: unknown, status: number): Response =>
+	new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
 export default {
 	async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
@@ -37,50 +40,49 @@ export default {
 		if (request.method === 'POST' && url.pathname === '/api/v1/links') { //POST
 			const authHeader = request.headers.get('Authorization');
 			if (authHeader !== `Bearer ${env.API_SECRET}`) {
-				return new Response(JSON.stringify({ error: 'Unauthorized' }), { 
-					status: 401, 
-					headers: { 'Content-Type': 'application/json' } 
-				});
+				return json({ error: 'Unauthorized' }, 401);
 			}
 
+			let body: { long_url?: unknown; custom_code?: unknown };
 			try {
-				const body: { long_url?: string; custom_code?: string } = await request.json();
-				if (!body.long_url) {
-					return new Response(JSON.stringify({ error: 'Missing long_url' }), { 
-						status: 400, 
-						headers: { 'Content-Type': 'application/json' } 
-					});
-				}
-
-				let shortCode = body.custom_code;
-				if (shortCode) {
-					await env.DB.prepare('INSERT INTO urls (short_code, long_url) VALUES (?, ?)').bind(shortCode, body.long_url).run();
-				} else {
-					shortCode = await insertWithGeneratedCode(env, body.long_url);
-				}
-
-				return new Response(JSON.stringify({
-					success: true,
-					short_url: `${url.origin}/${shortCode}`,
-					long_url: body.long_url
-				}), { 
-					status: 201, 
-					headers: { 'Content-Type': 'application/json' } 
-				});
-
-			} catch (error: any) {
-		
-				if (error.message.includes('UNIQUE constraint failed')) { //if custom code alr exists
-					return new Response(JSON.stringify({ error: 'Custom code already in use' }), { 
-						status: 409, 
-						headers: { 'Content-Type': 'application/json' } 
-					});
-				}
-				return new Response(JSON.stringify({ error: 'Bad Request' }), { 
-					status: 400, 
-					headers: { 'Content-Type': 'application/json' } 
-				});
+				body = await request.json();
+			} catch {
+				return json({ error: 'Bad Request' }, 400);
 			}
+
+			if (typeof body.long_url !== 'string' || !body.long_url) {
+				return json({ error: 'Missing long_url' }, 400);
+			}
+			if (!isHttpUrl(body.long_url)) {
+				return json({ error: 'long_url must be an absolute http(s) URL' }, 400);
+			}
+			const longUrl = body.long_url;
+
+			// Custom code: insert once; a clash is the caller's problem (409).
+			if (body.custom_code !== undefined) {
+				if (typeof body.custom_code !== 'string' || !CUSTOM_CODE_PATTERN.test(body.custom_code)) {
+					return json({ error: 'custom_code must be 3-64 characters: letters, digits, - or _' }, 400);
+				}
+				try {
+					await env.DB.prepare('INSERT INTO urls (short_code, long_url) VALUES (?, ?)').bind(body.custom_code, longUrl).run();
+				} catch (error) {
+					if (isUniqueViolation(error)) return json({ error: 'Custom code already in use' }, 409);
+					throw error;
+				}
+				return json({ success: true, short_url: `${url.origin}/${body.custom_code}`, long_url: longUrl }, 201);
+			}
+
+			// Generated code: a clash is astronomically rare, but retry instead of failing.
+			for (let attempt = 0; attempt < MAX_CODE_ATTEMPTS; attempt++) {
+				const shortCode = generateShortCode();
+				try {
+					await env.DB.prepare('INSERT INTO urls (short_code, long_url) VALUES (?, ?)').bind(shortCode, longUrl).run();
+					return json({ success: true, short_url: `${url.origin}/${shortCode}`, long_url: longUrl }, 201);
+				} catch (error) {
+					if (!isUniqueViolation(error)) throw error;
+				}
+			}
+			return json({ error: 'Could not allocate a short code, try again' }, 503);
 		}
 
 		//GET

@@ -71,6 +71,28 @@ describe("POST /api/v1/links", () => {
 		expect(row).toEqual({ long_url: "https://example.com/auto" });
 	});
 
+	it("rejects malformed JSON with 400", async () => {
+		const res = await call("/api/v1/links", {
+			method: "POST",
+			headers: { "Content-Type": "application/json", ...AUTH },
+			body: "{not json",
+		});
+		expect(res.status).toBe(400);
+	});
+
+	it("only shortens absolute http(s) URLs", async () => {
+		for (const long_url of ["javascript:alert(1)", "data:text/html,hi", "/relative/path", "not a url"]) {
+			expect((await createLink({ long_url })).status).toBe(400);
+		}
+		expect((await createLink({ long_url: "http://example.com" })).status).toBe(201);
+	});
+
+	it("rejects custom codes that are too short or contain odd characters", async () => {
+		for (const custom_code of ["ab", "has space", "slash/inside", "x".repeat(65)]) {
+			expect((await createLink({ long_url: "https://example.com", custom_code })).status).toBe(400);
+		}
+	});
+
 	it("generates 7-character alphanumeric codes", async () => {
 		const codes = new Set<string>();
 		for (let i = 0; i < 20; i++) {
@@ -95,15 +117,15 @@ describe("GET /:code", () => {
 	});
 
 	it("redirects (302), warms the cache and records a click on a cache miss", async () => {
-		await createLink({ long_url: "https://example.com/target", custom_code: "go" });
+		await createLink({ long_url: "https://example.com/target", custom_code: "goto" });
 
-		const res = await call("/go", { redirect: "manual" });
+		const res = await call("/goto", { redirect: "manual" });
 		expect(res.status).toBe(302);
 		expect(res.headers.get("Location")).toBe("https://example.com/target");
 
-		expect(await env.LINKS_CACHE.get("go")).toBe("https://example.com/target");
+		expect(await env.LINKS_CACHE.get("goto")).toBe("https://example.com/target");
 		const clicks = await env.DB.prepare("SELECT country, city FROM analytics WHERE short_code = ?")
-			.bind("go")
+			.bind("goto")
 			.all();
 		expect(clicks.results).toEqual([{ country: "Local", city: "Local" }]);
 	});
