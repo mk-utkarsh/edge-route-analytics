@@ -2,14 +2,14 @@
 
 # Edge Route Analytics
 
-A globally distributed, ultra-low latency traffic router and analytics engine. Built entirely on Cloudflare's serverless edge infrastructure, this project delivers sub-10ms redirects by pushing compute and caching to the physical network node closest to the user.
+A globally distributed, ultra-low latency traffic router and analytics engine. Built entirely on Cloudflare's serverless edge infrastructure, this project targets sub-10ms redirects by pushing compute and caching to the physical network node closest to the user. Every redirect reports its own timing, so the claim can be checked (see [Measuring latency](#measuring-latency)).
 
 ## Why it's supafast
 
 Traditional URL shorteners suffer from database-write bottlenecks and centralized server latency. This system solves those constraints using three edge-native paradigms:
 
 1. **Global Edge Compute:** Logic executes on Cloudflare V8 isolates physically located in the user's city, bypassing cross-oceanic fiber transit times.
-2. **The Cache-Aside Pattern:** Reads are served from **Cloudflare KV** (in-memory cache) with a latency of ~5ms. The **D1 SQLite** database is only queried on a cache miss.
+2. **The Cache-Aside Pattern:** Reads are served from **Cloudflare KV**, a global key-value store whose hot keys are cached at each edge location. The **D1 SQLite** database is only queried on a cache miss, and the result is written back to KV.
 3. **Asynchronous Telemetry:** Database analytics (logging IP location, device type) and cache warming are offloaded to background threads using `ctx.waitUntil()`. The user receives their `302 Redirect` instantly, before the database even knows they were there.
 
 ```mermaid
@@ -23,11 +23,11 @@ sequenceDiagram
     E->>K: Read Cache
     
     alt Cache Hit
-        K-->>E: Return long_url (~5ms)
+        K-->>E: Return long_url (edge cache)
     else Cache Miss
         K-->>E: null
         E->>D: SELECT long_url FROM urls
-        D-->>E: Return long_url (~50ms)
+        D-->>E: Return long_url (database read)
         Note over E,K: Async Cache Warming
         E-)K: put(short_code, long_url) [ctx.waitUntil]
     end
@@ -38,6 +38,25 @@ sequenceDiagram
     E-)D: INSERT analytics (country, city) [ctx.waitUntil]
 
 ```
+
+---
+
+## Measuring latency
+
+Every redirect carries two headers:
+
+| Header | Example | Meaning |
+| --- | --- | --- |
+| `X-Cache` | `HIT` | `HIT` = served from KV, `MISS` = read from D1 (then cached) |
+| `Server-Timing` | `kv;dur=1.2, total;dur=1.3` | Time spent in the KV lookup, the D1 lookup (misses only) and the whole handler, in ms |
+
+`scripts/measure-latency.sh` hits a link repeatedly and prints the server time and the time to first byte seen by the client (which also includes the network trip to the nearest Cloudflare location):
+
+```bash
+scripts/measure-latency.sh https://edge-router.<your-subdomain>.workers.dev/<code> 20
+```
+
+The first request is a warm-up (it fills the edge cache if it was a miss); the script ends with the median over the `HIT` requests.
 
 ---
 
@@ -91,7 +110,7 @@ Once deployed, you can programmatically generate links by interacting with your 
 
 ```
 
-*(Note: `custom_code` is optional. If omitted, the engine generates a random 6-character string).*
+*(Note: `custom_code` is optional: 3-64 letters, digits, `-` or `_`. If omitted, the engine generates a random 7-character alphanumeric code from a cryptographically secure source, retrying if it is already taken.)*
 
 **Response Payload (`201 Created`):**
 
@@ -117,6 +136,7 @@ When a user requests a redirection, the router extracts network edge headers sea
 
 ### HTTP Error States
 
-* `400 Bad Request`: Missing `long_url` payload.
+* `400 Bad Request`: Malformed JSON, missing `long_url`, a `long_url` that is not an absolute `http(s)` URL, or a `custom_code` that is not 3-64 letters, digits, `-` or `_`.
 * `401 Unauthorized`: Missing or invalid Bearer token.
 * `409 Conflict`: The requested `custom_code` already exists in the D1 database.
+* `503 Service Unavailable`: No free generated code after 5 attempts (practically never happens).
