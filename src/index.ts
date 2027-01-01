@@ -94,13 +94,22 @@ export default {
 				return new Response('Edge Router Active.', { status: 200 });
 			}
 
+			// Time each storage lookup so every redirect reports where its time went
+			// (Server-Timing header). Workers' clock advances across I/O, so these
+			// measure real KV / D1 latency.
+			const started = performance.now();
+
 			// CACHE HIT
 			let targetUrl = await env.LINKS_CACHE.get(shortCode);
+			const kvMs = performance.now() - started;
+			let dbMs: number | null = null;
 
 			// MISS
 			if (!targetUrl) {
+				const dbStarted = performance.now();
 				const stmt = env.DB.prepare('SELECT long_url FROM urls WHERE short_code = ?').bind(shortCode);
 				const record = await stmt.first<UrlRecord>();
+				dbMs = performance.now() - dbStarted;
 
 				if (!record) {
 					return new Response('URL Not Found', { status: 404 });
@@ -122,7 +131,18 @@ export default {
 			
 			ctx.waitUntil(analyticsStmt.run());
 
-			return Response.redirect(targetUrl, 302);
+			const timing = [`kv;dur=${kvMs.toFixed(1)}`];
+			if (dbMs !== null) timing.push(`db;dur=${dbMs.toFixed(1)}`);
+			timing.push(`total;dur=${(performance.now() - started).toFixed(1)}`);
+
+			return new Response(null, {
+				status: 302,
+				headers: {
+					Location: targetUrl,
+					'X-Cache': dbMs === null ? 'HIT' : 'MISS',
+					'Server-Timing': timing.join(', '),
+				},
+			});
 		}
 		// Unsupported methods
 		return new Response('Method Not Allowed', { status: 405 });

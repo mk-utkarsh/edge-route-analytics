@@ -139,6 +139,20 @@ describe("GET /:code", () => {
 	});
 });
 
+describe("latency headers", () => {
+	it("reports MISS with kv and db timings, then HIT with kv timing only", async () => {
+		await createLink({ long_url: "https://example.com/t", custom_code: "timed" });
+
+		const miss = await call("/timed", { redirect: "manual" });
+		expect(miss.headers.get("X-Cache")).toBe("MISS");
+		expect(miss.headers.get("Server-Timing")).toMatch(/^kv;dur=[\d.]+, db;dur=[\d.]+, total;dur=[\d.]+$/);
+
+		const hit = await call("/timed", { redirect: "manual" });
+		expect(hit.headers.get("X-Cache")).toBe("HIT");
+		expect(hit.headers.get("Server-Timing")).toMatch(/^kv;dur=[\d.]+, total;dur=[\d.]+$/);
+	});
+});
+
 describe("other methods", () => {
 	it("answers 405 to unsupported methods", async () => {
 		expect((await call("/anything", { method: "PUT" })).status).toBe(405);
